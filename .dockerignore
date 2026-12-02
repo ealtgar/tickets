@@ -1,0 +1,22 @@
+.git
+.gitignore
+.venv
+venv
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Nunca copiar secretos ni la base SQLite local a la imagen.
+.env
+.env.*
+!.env.example
+*.db
+*.sqlite
+*.sqlite3
+
+*.log
+.pytest_cache/
+README.md
+presupuestos_cloud.md
+render.yaml
+url_render.txt

@@ -161,6 +161,19 @@ Quedará disponible en:
 - Swagger UI: http://127.0.0.1:8000/docs
 - ReDoc: http://127.0.0.1:8000/redoc
 
+## Pruebas funcionales
+
+Las pruebas funcionales recorren la API por HTTP como lo haría un cliente real:
+registro, login, tickets, permisos, comentarios, refresh tokens y usuarios.
+
+```bash
+pip install -r requirements-dev.txt
+pytest -v
+```
+
+No necesitan PostgreSQL ni Docker: usan un archivo SQLite temporal en
+`/tmp/opencode/tickets-functional-tests.db`. Las pruebas están en `tests/`.
+
 ### Migrar los datos desde SQLite
 
 Si vienes de la versión anterior basada en `tickets.db`, el script de traspaso
