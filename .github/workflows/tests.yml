@@ -1,0 +1,119 @@
+name: Tests (CI)
+
+# Cuándo se ejecuta: al subir a main, al abrir/actualizar un Pull Request
+# hacia main, y también a mano desde la pestaña "Actions".
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+# El workflow solo necesita leer el repositorio.
+permissions:
+  contents: read
+
+# Si se suben varios commits seguidos, cancela las ejecuciones antiguas.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  # -------------------------------------------------------------------------
+  # Pruebas de la API (rápidas, sin navegador)
+  # -------------------------------------------------------------------------
+  api:
+    name: Pruebas de API
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: pip install -r requirements-dev.txt
+
+      # "not web and not ddos" deja solo tests/test_functional.py.
+      - name: Ejecutar pruebas de API
+        run: pytest -m "not web and not ddos" -v
+
+  # -------------------------------------------------------------------------
+  # Pruebas de la interfaz real con Playwright + Chromium
+  # -------------------------------------------------------------------------
+  web:
+    name: Interfaz web (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: pip install -r requirements-dev.txt
+
+      # Instala Chromium y las librerías del sistema que necesita en Ubuntu.
+      - name: Instalar navegador Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Ejecutar pruebas de la interfaz
+        run: pytest -m web -v
+
+      # Si algo falla, guarda los logs del servidor Uvicorn de las pruebas.
+      - name: Guardar logs del servidor
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-servidor-web
+          path: /tmp/opencode/*.log
+          if-no-files-found: ignore
+
+  # -------------------------------------------------------------------------
+  # Comprobaciones de resistencia a abuso (no necesitan navegador)
+  # -------------------------------------------------------------------------
+  ddos:
+    name: Resistencia a abuso
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: pip install -r requirements-dev.txt
+
+      - name: Ejecutar pruebas DDoS
+        run: pytest -m ddos -v
