@@ -163,16 +163,67 @@ Quedará disponible en:
 
 ## Pruebas funcionales
 
-Las pruebas funcionales recorren la API por HTTP como lo haría un cliente real:
-registro, login, tickets, permisos, comentarios, refresh tokens y usuarios.
+Hay dos niveles de pruebas funcionales:
+
+- **API**: peticiones HTTP reales con `pytest` y `httpx`.
+- **Interfaz web**: un navegador Chromium real con Playwright que rellena
+  formularios, pulsa botones y comprueba lo que se ve en pantalla.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -v
+playwright install chromium
+
+pytest -v                 # API + interfaz web + comprobaciones DDoS
+pytest -m web -v          # solo interfaz web
+pytest -m "not web" -v    # solo API (sin navegador)
+pytest -m ddos -v         # solo resistencia a abuso
 ```
 
-No necesitan PostgreSQL ni Docker: usan un archivo SQLite temporal en
-`/tmp/opencode/tickets-functional-tests.db`. Las pruebas están en `tests/`.
+No necesitan PostgreSQL ni Docker: usan archivos SQLite temporales en
+`/tmp/opencode/`. Las pruebas están en `tests/`.
+
+Para ver el navegador mientras se ejecutan las pruebas de UI:
+
+```bash
+HEADED=1 SLOW_MO=300 pytest -m web -v
+```
+
+## Pruebas de estrés y DDoS
+
+El generador de carga está en `stress/stress_test.py`. Mide throughput,
+latencia (p50/p95/p99), códigos HTTP y errores. Para arrancar un servidor local
+aislado y lanzar todo automáticamente:
+
+```bash
+python stress/run_local.py
+python stress/run_local.py --users 30 --duration 15
+python stress/run_local.py --skip-ddos      # solo carga
+```
+
+También se puede apuntar a cualquier despliegue:
+
+```bash
+# Local, mezcla de lecturas y escrituras
+python stress/stress_test.py --url http://127.0.0.1:8000 \
+  --scenario mixed --users 20 --duration 10 --allow-writes
+
+# Producción: solo endpoints públicos y un límite pequeño de peticiones
+python stress/stress_test.py \
+  --url https://tickets-api-td83.onrender.com \
+  --scenario public --users 2 --duration 5 --max-requests 10 \
+  --allow-remote
+```
+
+Comprobación de defensas ante abuso (rate limiting, errores 5xx y payloads
+desproporcionados):
+
+```bash
+python stress/ddos_check.py --url http://127.0.0.1:8000 --payload-check
+```
+
+Por seguridad, el script remoto exige `--allow-remote`, limita las peticiones y
+no permite escribir datos. **No ejecutes la comprobación DDoS contra producción
+sin autorización expresa.**
 
 ### Migrar los datos desde SQLite
 
@@ -440,3 +491,158 @@ scripts/
 └── migrate_sqlite_to_postgres.py   # Traspaso de datos desde tickets.db
 docker-compose.yml   # PostgreSQL local para desarrollo
 ```
+
+---
+
+## Resumen de pruebas funcionales, estrés y DDoS
+
+Esta sección resume la batería de pruebas añadida al proyecto. No se modificó la
+lógica de la aplicación: solo se añadieron pruebas, scripts de carga y
+documentación.
+
+### Pruebas funcionales de la interfaz web
+
+Se usó **Playwright con Chromium** para probar la interfaz como un usuario real:
+abrir la página, rellenar formularios, pulsar botones y comprobar lo que aparece
+en pantalla.
+
+Archivo principal: `tests/test_web_functional.py`.
+
+Cubre:
+
+- Carga de la SPA y formulario de login.
+- Registro y login desde la interfaz.
+- Persistencia de sesión al recargar.
+- Login incorrecto.
+- Crear ticket desde el modal.
+- Abrir el detalle de un ticket.
+- Añadir comentarios.
+- Filtros por estado/prioridad y búsqueda.
+- Paginación.
+- Cerrar sesión.
+- Un administrador elimina un ticket.
+- Borrado de comentarios desde la UI.
+
+Para ejecutarlas:
+
+```bash
+source .venv/bin/activate
+pip install -r requirements-dev.txt
+playwright install chromium
+
+pytest -m web -v
+```
+
+Para ver el navegador en pantalla:
+
+```bash
+HEADED=1 SLOW_MO=300 pytest -m web -v
+```
+
+Las pruebas levantan un servidor Uvicorn real y usan una base SQLite temporal en
+`/tmp/opencode/`, sin tocar la base de datos del proyecto.
+
+### Pruebas de estrés y DDoS
+
+Herramientas añadidas:
+
+| Archivo | Función |
+|---|---|
+| `stress/stress_test.py` | Generador de carga con concurrencia, duración y métricas |
+| `stress/ddos_check.py` | Ráfaga controlada y comprobación de defensas |
+| `stress/run_local.py` | Arranca un servidor local aislado y ejecuta todo |
+
+Resultados locales con el escenario `mixed` (lecturas + creación de
+tickets/comentarios):
+
+| Concurrencia | Duración | Peticiones | Throughput | p95 | p99 | Errores |
+|---|---:|---:|---:|---:|---:|---:|
+| 20 usuarios | 10 s | 3.385 | 332 req/s | 128 ms | 378 ms | 0 % |
+| 50 usuarios | 15 s | 3.336 | 220 req/s | 489 ms | 712 ms | 0 % |
+
+La segunda prueba baja el throughput porque SQLite serializa las escrituras.
+**No representa el rendimiento de PostgreSQL en producción**, pero sirve para
+comprobar que la aplicación no falla bajo concurrencia.
+
+Comando para repetirlo:
+
+```bash
+python stress/run_local.py --users 50 --duration 15
+```
+
+También se hizo un *smoke test* contra producción, solo con endpoints públicos y
+10 peticiones:
+
+```bash
+python stress/stress_test.py \
+  --url https://tickets-api-td83.onrender.com \
+  --scenario public --users 2 --duration 5 \
+  --max-requests 10 --allow-remote
+```
+
+Resultado: **10/10 peticiones correctas, 0 errores, p95 347 ms**. La primera
+petición puede tardar unos 37 s por el arranque en frío de Render; después
+responde en torno a 0,3 s.
+
+`stress/ddos_check.py` lanza una ráfaga controlada y comprueba si hay respuestas
+`429` (rate limiting), errores `5xx` o problemas con payloads grandes. Resultado
+local con 200 intentos de login:
+
+- **0 errores 5xx**.
+- **Ninguna respuesta 429**.
+- Payload de 1 MiB: rechazado con `422`, correctamente.
+
+Conclusión: la aplicación **no tiene rate limiting**. Para producción haría
+falta añadir un middleware de límites por IP, por ejemplo con
+`slowapi`/`fastapi-limiter` y Redis, además de límites en el proxy o el proveedor
+de hosting.
+
+### Suite completa
+
+```bash
+pytest -v
+```
+
+Resultado actual:
+
+```text
+26 passed, 5 xfailed
+```
+
+Los `xfailed` no son errores de infraestructura: son **bugs reales documentados**
+por las pruebas.
+
+### Hallazgos
+
+1. **Registro público permite crear administradores**  
+   `POST /api/auth/register` acepta `"role": "admin"`. Cualquiera puede
+   autoasignarse privilegios.
+
+2. **Borrar comentarios está roto en API y UI**  
+   El README y el frontend llaman a `DELETE /api/comments/{id}`, pero la ruta
+   real es `/api/tickets/comments/{id}`. Devuelve `405`.
+
+3. **Login incorrecto muestra un mensaje equivocado**  
+   El frontend convierte cualquier `401` en “Sesión expirada”, así que no muestra
+   “Usuario o contraseña incorrectos”.
+
+4. **No hay protección contra fuerza bruta/rate limiting**  
+   Una ráfaga de 200 logins se procesa completa, sin `429`.
+
+### Archivos de pruebas
+
+- `tests/test_web_functional.py`: pruebas Playwright de la interfaz.
+- `tests/test_ddos_resilience.py`: pruebas locales de abuso.
+- `tests/test_functional.py`: pruebas funcionales de la API.
+- `tests/conftest.py`: servidor Uvicorn, navegador y usuarios de prueba.
+- `stress/stress_test.py`: carga configurable.
+- `stress/ddos_check.py`: comprobación de defensas.
+- `stress/run_local.py`: ejecución local automatizada.
+- `requirements-dev.txt`: pytest, httpx y Playwright.
+- `pytest.ini`: marcadores `web` y `ddos`.
+
+### Siguiente paso recomendado
+
+Corregir los hallazgos: la ruta de borrado de comentarios, el mensaje de login,
+la asignación de roles y añadir rate limiting. Después habría que volver a
+ejecutar toda la suite y las pruebas de estrés.
